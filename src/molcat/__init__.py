@@ -43,10 +43,14 @@ MolSupplier = Chem.SmilesMolSupplier | Chem.SDMolSupplier | Chem.MaeMolSupplier
 
 def get_window_size():
     """
-    Return the window size (width, height) in pixels.
+    Return the window size (width, height) in pixels, or (0, 0) if it can't
+    be determined, such as when stdout is not a terminal.
     """
     buf = array.array('H', [0, 0, 0, 0])
-    fcntl.ioctl(sys.stdout, termios.TIOCGWINSZ, buf)
+    try:
+        fcntl.ioctl(sys.stdout, termios.TIOCGWINSZ, buf)
+    except OSError:
+        return 0, 0
     _, _, width, height = buf
     return width, height
 
@@ -103,6 +107,8 @@ def get_thumbnails_png(mols,
                        thumbnail_size: tuple[int, int],
                        legend_prop: str = 'index'):
 
+    opts: Any = Draw.rdMolDraw2D.MolDrawOptions()
+    opts.addStereoAnnotation = True
     mols = list(mols)
     if legend_prop != 'none':
         legends = [
@@ -115,6 +121,7 @@ def get_thumbnails_png(mols,
                                 returnPNG=True,
                                 molsPerRow=cols,
                                 subImgSize=thumbnail_size,
+                                drawOptions=opts,
                                 legends=legends)
 
 
@@ -283,8 +290,11 @@ def parse_args(argv=None) -> argparse.Namespace:
         '-y',
         type=int,
         default=None,
-        help='X dimension in pixels; default is a function of -x')
-    parser.add_argument('--cols', type=int, help='number of columns to use')
+        help='Y dimension in pixels; default is a function of -x')
+    parser.add_argument('--cols',
+                        type=int,
+                        help='number of columns to use. With --cols, -x and '
+                        '-y are the size of the whole image')
     parser.add_argument(
         '--legend',
         default='index',
@@ -306,7 +316,16 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument('--write',
                         '-w',
                         metavar='<file.png>',
-                        help='Write to PNG file')
+                        help='Write to PNG file. When writing more than one '
+                        'image (several structures without --cols), they '
+                        'are numbered: <file>-1.png, <file>-2.png, etc.')
+    parser.add_argument('--silent',
+                        '-s',
+                        action=argparse.BooleanOptionalAction,
+                        default=not sys.stdout.isatty(),
+                        help="don't display the image in the terminal, "
+                        'which is useful with --write. Default: silent when '
+                        'stdout is not a terminal')
     args = parser.parse_args(argv)
     if args.legend in ('name', 'title'):
         args.legend = '_Name'
@@ -383,6 +402,34 @@ def determine_size(x: int = 0, y: int = 0):
             return DEFAULT_SIZE
 
 
+def get_thumbnail_size(cols: int,
+                       nmols: int,
+                       x: int = 0,
+                       y: int = 0) -> tuple[int, int]:
+    """
+    Return the size of each cell in a grid image with `cols` columns and
+    `nmols` structures. `x` and `y` are the requested size of the whole image;
+    if not given, determine them like `determine_size` would.
+    """
+    rows = max(1, -(-nmols // cols))
+    if not x:
+        x = get_window_size()[0] or DEFAULT_SIZE[0]
+    width = int(x / cols)
+    height = int(y / rows) if y else int(width * ASPECT_RATIO)
+    return width, height
+
+
+def numbered_paths(path: str, count: int) -> list[Path]:
+    """
+    Return the paths to write `count` images to: `path` itself if there is
+    only one, otherwise `path` with "-1", "-2", etc. added before the suffix.
+    """
+    p = Path(path)
+    if count == 1:
+        return [p]
+    return [p.with_name(f'{p.stem}-{i}{p.suffix}') for i in range(1, count + 1)]
+
+
 def main():
     args = parse_args()
 
@@ -390,24 +437,33 @@ def main():
     rdkit_logger.setLevel(args.log_level)
     Chem.rdBase.LogToPythonLogger()
 
+    images: list[bytes] = []
     try:
         mols = get_mols(args)
         mols2d = (to_2d(mol, args.keeph, args.idx) for mol in mols)
+        png_iter: Iterable[bytes]
         if args.cols:
-            x = args.size_x or get_window_size()[0] or DEFAULT_SIZE[0]
-            thumbnail_size = (int(x / args.cols),
-                              int(x / args.cols * ASPECT_RATIO))
-            png_data = get_thumbnails_png(mols2d, args.cols, thumbnail_size,
-                                          args.legend)
-            show_image(png_data)
+            grid_mols = list(mols2d)
+            thumbnail_size = get_thumbnail_size(args.cols, len(grid_mols),
+                                                args.size_x, args.size_y)
+            png_iter = [
+                get_thumbnails_png(grid_mols, args.cols, thumbnail_size,
+                                   args.legend)
+            ]
         else:
             size = determine_size(args.size_x, args.size_y)
-            for mol in mols2d:
-                png_data = get_png(mol, size)
+            png_iter = (get_png(mol, size) for mol in mols2d)
+        # Show each image as soon as it's ready.
+        for png_data in png_iter:
+            images.append(png_data)
+            if not args.silent:
                 show_image(png_data)
-        if args.copy:
-            copy_5522(png_data, 'image/png')
-        if args.write:
-            Path(args.write).write_bytes(png_data)
     except ValueError as e:
         sys.exit(e)
+
+    if images and args.copy:
+        copy_5522(images[-1], 'image/png')
+    if images and args.write:
+        for path, png_data in zip(numbered_paths(args.write, len(images)),
+                                  images):
+            path.write_bytes(png_data)

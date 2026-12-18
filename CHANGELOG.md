@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased]
+
+### Improvements
+
+- New `--silent` option to write a PNG without displaying it. It's the default
+  when stdout is not a terminal; use `--no-silent` to display anyway.
+- When writing several structures without `--cols`, write one numbered file
+  per structure (`x-1.png`, `x-2.png`, ...) instead of only the last one.
+- With `--cols`, `-y` sets the height of the whole image.
+- Show stereo labels (R/S/E/Z) in multi-column mode too.
+
+### Fixes
+
+- Crash when stdout is not a terminal and no size was given.
+
 ## [0.3.0] - 2026-04-30
 
 ### Improvements
